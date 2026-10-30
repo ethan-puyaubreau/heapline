@@ -23,9 +23,12 @@
   is one: its garbage collector maps its pages with `mmap`, and `cc1plus`
   compiling a C++ file showed a heap peak of 13.5 MiB for a `VmHWM` of
   199 MiB.
-- A process killed by a signal writes no record. `heapline-report` lists it as
-  a missing rank, unless it was the highest rank of the job, which it cannot
-  tell apart from a smaller job.
+- A process killed by a signal leaves the last snapshot of its record, with
+  `complete` set to 0, see [Snapshots](format.md#snapshots). Its resident
+  peak at the kill can be well above the recorded one. Killed before its heap
+  reached 16 MiB, or with `HEAPLINE_SNAPSHOT=0`, it leaves no record:
+  `heapline-report` lists it as a missing rank, unless it was the highest rank
+  of the job, which it cannot tell apart from a smaller job.
 - The summary on stderr is lost when the program closes stderr before
   exiting, as GNU coreutils do. The record written to `HEAPLINE_OUTPUT` is not.
 - A wrapper process can overwrite the record of the program. A script run
