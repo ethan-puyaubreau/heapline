@@ -183,6 +183,15 @@ int snapshot_fd     = -1;
 int snapshot_length = 0;
 
 /**
+ * @brief HEAPLINE_OUTPUT, SLURM_JOB_ID and the MPI rank as read at load, for
+ * snapshot(). It runs inside the allocator, where getenv() is not safe: a
+ * setenv() in progress may have freed the array that environ still points to.
+ */
+char snapshot_pattern[PATH_MAX] = "";
+char snapshot_job[128]          = "";
+long snapshot_rank              = -1;
+
+/**
  * @brief CLOCK_MONOTONIC time, in nanoseconds, at which the library was
  * loaded.
  */
@@ -552,6 +561,14 @@ void reset_registry_in_child() {
   pthread_mutex_unlock(&registry_mutex);
 }
 
+/**
+ * @brief MPI rank of the process, from the environment.
+ */
+long rank_from_env() {
+  return heapline::find_rank(
+      +[](const char* name) -> const char* { return getenv(name); });
+}
+
 __attribute__((constructor)) void init() {
   start_ns = now_ns(CLOCK_MONOTONIC);
   resolve();
@@ -563,8 +580,16 @@ __attribute__((constructor)) void init() {
     registry_ready.store(true, std::memory_order_release);
   const char* output = getenv("HEAPLINE_OUTPUT");
   const char* off    = getenv("HEAPLINE_SNAPSHOT");
-  if (output && *output && !(off && std::strcmp(off, "0") == 0))
-    shared.next_snapshot.store(kFirstSnapshotBytes, std::memory_order_relaxed);
+  const char* job    = getenv("SLURM_JOB_ID");
+  if (!output || !*output || (off && std::strcmp(off, "0") == 0)) return;
+  // A value too long for its buffer turns snapshots off rather than truncate.
+  if (std::strlen(output) >= sizeof(snapshot_pattern) ||
+      (job && std::strlen(job) >= sizeof(snapshot_job)))
+    return;
+  std::strcpy(snapshot_pattern, output);
+  if (job) std::strcpy(snapshot_job, job);
+  snapshot_rank = rank_from_env();
+  shared.next_snapshot.store(kFirstSnapshotBytes, std::memory_order_relaxed);
 }
 
 /**
@@ -604,16 +629,16 @@ void print_summary(const heapline::Record& record) {
 }
 
 /**
- * @brief Fill @p record with @p stats, @p status and the identity of the
- * process. @p host, which must start empty, receives the host name.
+ * @brief Fill @p record with @p stats, @p status, @p job, @p rank and the
+ * identity of the process. @p host, which must start empty, receives the host
+ * name.
  */
 void fill_record(heapline::Record& record, char (&host)[256],
                  const heapline_stats& stats,
-                 const heapline::ProcStatus& status) {
+                 const heapline::ProcStatus& status, const char* job,
+                 long rank) {
   gethostname(host, sizeof(host) - 1);
-  const char* job = getenv("SLURM_JOB_ID");
-  record.rank     = heapline::find_rank(
-      +[](const char* name) -> const char* { return getenv(name); });
+  record.rank            = rank;
   record.host            = host;
   record.pid             = getpid();
   record.job             = job ? job : "";
@@ -629,13 +654,11 @@ void fill_record(heapline::Record& record, char (&host)[256],
 }
 
 /**
- * @brief Open, emptied, the file that HEAPLINE_OUTPUT names for @p record.
- * Returns -1 when HEAPLINE_OUTPUT is not set or the file cannot be opened.
+ * @brief Open, emptied, the file that @p pattern names for @p record, using
+ * @p path as scratch. Returns -1 when the file cannot be opened.
  */
-int open_output(const heapline::Record& record) {
-  const char* pattern = getenv("HEAPLINE_OUTPUT");
-  if (!pattern || !*pattern) return -1;
-  char path[PATH_MAX];
+int open_output(const char* pattern, const heapline::Record& record,
+                char (&path)[PATH_MAX]) {
   heapline::expand_path(path, sizeof(path), pattern, record.pid, record.rank,
                         record.host);
   return open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
@@ -652,7 +675,8 @@ void write_record(const heapline::Record& record) {
   char text[1024];
   int len = heapline::format_record(text, sizeof(text), record);
   if (len < 0) return;
-  int fd                           = open_output(record);
+  char path[PATH_MAX];
+  int fd                           = open_output(pattern, record, path);
   int out                          = fd < 0 ? STDERR_FILENO : fd;
   [[maybe_unused]] ssize_t written = write(out, text, len);
   if (fd >= 0) close(fd);
@@ -683,10 +707,12 @@ void snapshot() {
     char host[256] = "";
     heapline::Record record;
     fill_record(record, host, stats,
-                heapline::read_status(status_text, sizeof(status_text)));
+                heapline::read_status(status_text, sizeof(status_text)),
+                snapshot_job, snapshot_rank);
     record.complete = false;
     if (snapshot_fd < 0) {
-      snapshot_fd     = open_output(record);
+      char path[PATH_MAX];
+      snapshot_fd     = open_output(snapshot_pattern, record, path);
       snapshot_length = 0;
     }
     char text[1024];
@@ -729,7 +755,8 @@ __attribute__((destructor)) void finish() {
 
   char host[256] = "";
   heapline::Record record;
-  fill_record(record, host, stats, status);
+  fill_record(record, host, stats, status, getenv("SLURM_JOB_ID"),
+              rank_from_env());
   print_summary(record);
   write_record(record);
 }
