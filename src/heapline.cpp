@@ -12,6 +12,7 @@
 #include <malloc.h>
 #include <pthread.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -182,6 +183,8 @@ constexpr int64_t kFirstSnapshotBytes = 16 << 20;
  */
 int snapshot_fd     = -1;
 int snapshot_length = 0;
+dev_t snapshot_dev  = 0;
+ino_t snapshot_ino  = 0;
 
 /**
  * @brief HEAPLINE_OUTPUT, SLURM_JOB_ID and the MPI rank as read at load, for
@@ -191,6 +194,18 @@ int snapshot_length = 0;
 char snapshot_pattern[PATH_MAX] = "";
 char snapshot_job[128]          = "";
 long snapshot_rank              = -1;
+
+/**
+ * @brief Whether snapshot_fd still names the file that snapshot() opened. A
+ * program that closes all its descriptors, to become a daemon for instance,
+ * may have given the number to a file of its own, which must not be written
+ * or closed. Called with registry_mutex held.
+ */
+bool snapshot_fd_is_ours() {
+  struct stat st;
+  return snapshot_fd >= 0 && fstat(snapshot_fd, &st) == 0 &&
+         st.st_dev == snapshot_dev && st.st_ino == snapshot_ino;
+}
 
 /**
  * @brief CLOCK_MONOTONIC time, in nanoseconds, at which the library was
@@ -557,7 +572,7 @@ void reset_registry_in_child() {
   shared.limit_shift.store(shift_for(registered_threads),
                            std::memory_order_relaxed);
   // The child opens a record of its own at its next snapshot.
-  if (snapshot_fd >= 0) close(snapshot_fd);
+  if (snapshot_fd_is_ours()) close(snapshot_fd);
   snapshot_fd = -1;
   pthread_mutex_unlock(&registry_mutex);
 }
@@ -717,9 +732,19 @@ void snapshot() {
                 heapline::read_status(status_text, sizeof(status_text)),
                 snapshot_job, snapshot_rank);
     record.complete = false;
+    // A file taken from us is reopened, and so emptied, rather than written.
+    if (snapshot_fd >= 0 && !snapshot_fd_is_ours()) snapshot_fd = -1;
     if (snapshot_fd < 0) {
       snapshot_fd     = open_output(snapshot_pattern, record, path);
       snapshot_length = 0;
+      struct stat st;
+      if (snapshot_fd >= 0 && fstat(snapshot_fd, &st) == 0) {
+        snapshot_dev = st.st_dev;
+        snapshot_ino = st.st_ino;
+      } else if (snapshot_fd >= 0) {
+        close(snapshot_fd);
+        snapshot_fd = -1;
+      }
     }
     int len = heapline::format_record(text, sizeof(text), record);
     if (snapshot_fd < 0 || len < 0) {
@@ -749,7 +774,7 @@ __attribute__((destructor)) void finish() {
   // No snapshot may overwrite the complete record written below.
   pthread_mutex_lock(&registry_mutex);
   shared.next_snapshot.store(INT64_MAX, std::memory_order_relaxed);
-  if (snapshot_fd >= 0) close(snapshot_fd);
+  if (snapshot_fd_is_ours()) close(snapshot_fd);
   snapshot_fd = -1;
   pthread_mutex_unlock(&registry_mutex);
 

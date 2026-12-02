@@ -106,6 +106,15 @@ add_test(NAME snapshot_errno COMMAND snapshot_errno)
 set_tests_properties(snapshot_errno PROPERTIES
                      ENVIRONMENT "LD_PRELOAD=${lib};HEAPLINE_OUTPUT=/nonexistent/dir/record.csv")
 
+# A snapshot never writes into a file that took the number of its descriptor.
+add_executable(snapshot_fd snapshot_fd.cpp)
+target_compile_options(snapshot_fd PRIVATE -fno-builtin)
+add_test(NAME snapshot_fd
+         COMMAND snapshot_fd ${CMAKE_CURRENT_BINARY_DIR}/snapshot_fd.own)
+set_tests_properties(snapshot_fd PROPERTIES
+                     ENVIRONMENT "LD_PRELOAD=${lib};HEAPLINE_OUTPUT=${CMAKE_CURRENT_BINARY_DIR}/snapshot_fd.csv"
+                     SKIP_RETURN_CODE 77)
+
 # The heap peak is reached at the start or one second in, and the record must
 # say so.
 add_executable(peak_time peak_time.cpp)
