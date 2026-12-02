@@ -67,9 +67,18 @@ In a snapshot, `complete` is 0, `elapsed_s` is the time of the snapshot, and
 `live_heap_at_exit_bytes`, `vmhwm_bytes` and `vmrss_at_exit_bytes` are the
 values at that moment. The heap peak grew by less than 1/64 after the last
 snapshot, unless a snapshot was skipped because another thread held the lock
-of heapline and the peak did not rise again. Pages touched after it are not in `vmhwm_bytes`, and the OOM killer
-acts on resident memory, so the resident peak at the kill can be well above
-the one recorded.
+of heapline and the peak did not rise again. Pages touched after it are not
+in `vmhwm_bytes`, and the OOM killer acts on resident memory, so the resident
+peak at the kill can be well above the one recorded.
+
+Snapshots take `HEAPLINE_OUTPUT`, `SLURM_JOB_ID` and the rank from the
+environment as it was when heapline was loaded: they run inside `malloc`,
+where reading the environment is not safe. The record written at exit reads
+them again.
+
+A process killed while a snapshot shortens the file can leave the end of the
+previous snapshot after the third line. Readers should ignore any line after
+the third, as `heapline-report` does.
 
 A process that ends without running the destructors of its libraries, with
 `_exit`, an abort or a crash, also leaves its last snapshot. So does a process

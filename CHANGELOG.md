@@ -19,8 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the last snapshot. `HEAPLINE_SNAPSHOT=0` turns snapshots off.
 - `heapline-report` warns about the ranks whose record is a snapshot rather
   than a record written at exit.
-- Tests `killed_snapshot_on`, `killed_snapshot_off` and `report_snapshot`.
-  `tsan_stress` takes snapshots from the start.
+- Tests `killed_snapshot_on`, `killed_snapshot_off`, `snapshot_errno`,
+  `snapshot_fd` and `report_snapshot`. `tsan_stress` takes snapshots from the
+  start.
 
 ### Changed
 
@@ -28,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   column: 1 for a record written at exit, 0 for a snapshot. Tools that only
   accept version 1 refuse them. `heapline-report` reads both versions and
   writes version 2 with `--csv`.
+- The limitations page says that only `vmhwm_bytes` tells the footprint of a
+  program that takes most of its memory outside malloc, as GCC does.
 
 ## [0.5.0] - 2026-10-17
 
