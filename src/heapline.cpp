@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <climits>
 #include <cstddef>
 #include <cstdint>
@@ -693,29 +694,33 @@ void write_record(const heapline::Record& record) {
  * hold it, and waiting could deadlock with a fork. A later raise of the peak
  * tries again. The file is opened at the first snapshot, and again in a forked
  * child. When it cannot be opened, snapshots stop and the record is written at
- * exit only. Nothing here allocates.
+ * exit only. Nothing here allocates, and errno is left as it was: free() must
+ * keep it. The buffers are static, guarded by registry_mutex, to keep the
+ * stack of the allocation path small for signal and fiber stacks.
  */
 void snapshot() {
   if (pthread_mutex_trylock(&registry_mutex) != 0) return;
-  const int64_t peak = shared.peak_bytes.load(std::memory_order_relaxed);
+  const int saved_errno = errno;
+  const int64_t peak    = shared.peak_bytes.load(std::memory_order_relaxed);
   if (peak >= shared.next_snapshot.load(std::memory_order_relaxed)) {
     shared.next_snapshot.store(peak + (peak >> 6), std::memory_order_relaxed);
     heapline_stats stats = sum_counters();
     stats.peak_bytes     = std::max(peak, stats.live_bytes);
     // 4 KiB holds the VmHWM and VmRSS lines, which come early in the file.
-    char status_text[4096];
-    char host[256] = "";
+    static char status_text[4096];
+    // gethostname() never writes the last byte, which stays 0.
+    static char host[256];
+    static char path[PATH_MAX];
+    static char text[1024];
     heapline::Record record;
     fill_record(record, host, stats,
                 heapline::read_status(status_text, sizeof(status_text)),
                 snapshot_job, snapshot_rank);
     record.complete = false;
     if (snapshot_fd < 0) {
-      char path[PATH_MAX];
       snapshot_fd     = open_output(snapshot_pattern, record, path);
       snapshot_length = 0;
     }
-    char text[1024];
     int len = heapline::format_record(text, sizeof(text), record);
     if (snapshot_fd < 0 || len < 0) {
       shared.next_snapshot.store(INT64_MAX, std::memory_order_relaxed);
@@ -729,6 +734,7 @@ void snapshot() {
       snapshot_length = len;
     }
   }
+  errno = saved_errno;
   pthread_mutex_unlock(&registry_mutex);
 }
 

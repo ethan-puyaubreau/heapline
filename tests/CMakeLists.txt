@@ -99,6 +99,13 @@ foreach(mode on off)
                    $<TARGET_FILE:killed> ${mode})
 endforeach()
 
+# A snapshot whose file cannot be opened leaves errno as it was.
+add_executable(snapshot_errno snapshot_errno.cpp)
+target_compile_options(snapshot_errno PRIVATE -fno-builtin)
+add_test(NAME snapshot_errno COMMAND snapshot_errno)
+set_tests_properties(snapshot_errno PROPERTIES
+                     ENVIRONMENT "LD_PRELOAD=${lib};HEAPLINE_OUTPUT=/nonexistent/dir/record.csv")
+
 # The heap peak is reached at the start or one second in, and the record must
 # say so.
 add_executable(peak_time peak_time.cpp)
