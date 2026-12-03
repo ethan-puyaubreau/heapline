@@ -26,8 +26,11 @@ jobs:
     steps:
       - name: Install the toolchain
         # libstdc++-static is in the PowerTools repository, off by default.
+        # --nobest: PowerTools can publish a libstdc++-static whose matching
+        # libstdc++-devel has not reached AppStream yet; take the newest pair
+        # that installs instead of failing.
         run: >
-          dnf install -y --enablerepo=powertools gcc-c++ cmake make binutils
+          dnf install -y --nobest --enablerepo=powertools gcc-c++ cmake make binutils
           libstdc++-static python3 diffutils git tar gzip findutils rpm-build
           groff-base cpio
 
