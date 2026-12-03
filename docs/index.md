@@ -28,6 +28,7 @@ report
 format
 peak-memory
 case-study
+showcase-nbody
 limitations
 testing
 performance
