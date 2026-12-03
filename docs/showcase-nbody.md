@@ -25,7 +25,7 @@ Peak heap, measured on Linux with heapline 0.6.0:
 
 What it shows:
 
-- The three layouts reach the same peak, within 0.03% of 112 B per particle
+- The three layouts reach the same peak, within 0.02% of 112 B per particle
   (448 000 000 B). The layout changes how the memory is read, not how much of
   it there is.
 - SoA makes 17 allocations against 4 for AoS, one array per field. The count
