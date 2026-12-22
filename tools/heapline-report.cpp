@@ -316,10 +316,31 @@ void warn_several_jobs(const std::vector<Process>& processes) {
 }
 
 /**
- * @brief Print the job summary, the per-node sums and the ranks with the
- * highest heap peak to stdout.
+ * @brief Ranks of one node.
  */
-void print_report(std::vector<Process> processes, const Options& options) {
+struct Node {
+  size_t ranks          = 0;
+  long long vmhwm_bytes = 0;  ///< Sum over the ranks whose VmHWM is known.
+};
+
+/**
+ * @brief Figures of the whole job.
+ */
+struct Summary {
+  std::map<std::string, Node> nodes;
+  Process top;  ///< Process with the highest heap peak.
+  long long median_bytes    = 0;
+  long long min_bytes       = 0;
+  double imbalance          = 0;   ///< Highest peak / mean peak.
+  double longest_s          = 0;   ///< Elapsed time of the longest process.
+  long long max_vmhwm_bytes = -1;  ///< -1 when no process knows its VmHWM.
+};
+
+/**
+ * @brief Sort @p processes by decreasing heap peak and summarize them.
+ * @p processes must not be empty.
+ */
+Summary summarize(std::vector<Process>& processes) {
   std::sort(processes.begin(), processes.end(),
             [](const Process& a, const Process& b) {
               if (a.peak_heap_bytes != b.peak_heap_bytes)
@@ -327,49 +348,56 @@ void print_report(std::vector<Process> processes, const Options& options) {
               return a.rank < b.rank;
             });
 
-  std::map<std::string, std::pair<size_t, long long>> nodes;
-  size_t name_width   = 1;
-  double longest      = 0;
-  long long total     = 0;
-  long long max_vmhwm = -1;
-  std::vector<long long> peaks;
+  Summary s;
+  long long total = 0;
   for (const auto& p : processes) {
-    auto& node = nodes[p.host];
-    ++node.first;
-    if (p.vmhwm_bytes > 0) node.second += p.vmhwm_bytes;
-    name_width = std::max(name_width, p.host.size());
-    longest    = std::max(longest, p.elapsed_s);
+    Node& node = s.nodes[p.host];
+    ++node.ranks;
+    if (p.vmhwm_bytes > 0) node.vmhwm_bytes += p.vmhwm_bytes;
+    s.longest_s       = std::max(s.longest_s, p.elapsed_s);
+    s.max_vmhwm_bytes = std::max(s.max_vmhwm_bytes, p.vmhwm_bytes);
     total += p.peak_heap_bytes;
-    max_vmhwm = std::max(max_vmhwm, p.vmhwm_bytes);
-    peaks.push_back(p.peak_heap_bytes);
   }
-  std::sort(peaks.begin(), peaks.end());
-  const size_t n = peaks.size();
-  const long long median =
-      n % 2 ? peaks[n / 2] : (peaks[n / 2 - 1] + peaks[n / 2]) / 2;
-  const double mean  = static_cast<double>(total) / n;
-  const Process& top = processes.front();
-  const int names    = static_cast<int>(name_width);
-  const int hosts    = static_cast<int>(std::max<size_t>(name_width, 4));
+  const size_t n    = processes.size();
+  const auto peak   = [&](size_t i) { return processes[i].peak_heap_bytes; };
+  s.top             = processes.front();
+  s.median_bytes    = n % 2 ? peak(n / 2) : (peak(n / 2 - 1) + peak(n / 2)) / 2;
+  s.min_bytes       = processes.back().peak_heap_bytes;
+  const double mean = static_cast<double>(total) / n;
+  s.imbalance       = mean > 0 ? s.top.peak_heap_bytes / mean : 0.0;
+  return s;
+}
+
+/**
+ * @brief Print the job summary, the per-node sums and the ranks with the
+ * highest heap peak to stdout. @p processes is sorted by summarize().
+ */
+void print_report(const std::vector<Process>& processes, const Summary& s,
+                  const Options& options) {
+  size_t name_width = 1;
+  for (const auto& entry : s.nodes)
+    name_width = std::max(name_width, entry.first.size());
+  const size_t n  = processes.size();
+  const int names = static_cast<int>(name_width);
+  const int hosts = static_cast<int>(std::max<size_t>(name_width, 4));
 
   std::printf("heapline-report: %zu %s on %zu %s, longest process %.1f s\n\n",
-              n, n == 1 ? "rank" : "ranks", nodes.size(),
-              nodes.size() == 1 ? "node" : "nodes", longest);
+              n, n == 1 ? "rank" : "ranks", s.nodes.size(),
+              s.nodes.size() == 1 ? "node" : "nodes", s.longest_s);
   std::printf("Peak heap\n");
   std::printf("  %-10s %s, rank %ld at %.1f s\n", "max",
-              format_bytes(top.peak_heap_bytes).c_str(), top.rank,
-              top.peak_heap_time_s);
-  std::printf("  %-10s %s\n", "median", format_bytes(median).c_str());
-  std::printf("  %-10s %s\n", "min", format_bytes(peaks.front()).c_str());
-  std::printf("  %-10s %.2f (max / mean)\n\n", "imbalance",
-              mean > 0 ? top.peak_heap_bytes / mean : 0.0);
+              format_bytes(s.top.peak_heap_bytes).c_str(), s.top.rank,
+              s.top.peak_heap_time_s);
+  std::printf("  %-10s %s\n", "median", format_bytes(s.median_bytes).c_str());
+  std::printf("  %-10s %s\n", "min", format_bytes(s.min_bytes).c_str());
+  std::printf("  %-10s %.2f (max / mean)\n\n", "imbalance", s.imbalance);
 
   std::printf(
       "Per node, sum of VmHWM (an upper bound to compare with --mem)\n");
-  for (const auto& [host, node] : nodes)
-    std::printf("  %-*s  %zu %s  %s\n", names, host.c_str(), node.first,
-                node.first == 1 ? "rank " : "ranks",
-                format_bytes(node.second).c_str());
+  for (const auto& [host, node] : s.nodes)
+    std::printf("  %-*s  %zu %s  %s\n", names, host.c_str(), node.ranks,
+                node.ranks == 1 ? "rank " : "ranks",
+                format_bytes(node.vmhwm_bytes).c_str());
 
   const size_t shown = options.all ? n : std::min(options.top, n);
   std::printf("\nRanks by peak heap (%zu of %zu)\n", shown, n);
@@ -391,7 +419,8 @@ void print_report(std::vector<Process> processes, const Options& options) {
       "\nSlurm: sacct MaxRSS is a per-task maximum sampled during the job. "
       "Compare it\nwith the largest VmHWM above, %s; a short peak can fall "
       "between samples.\n",
-      max_vmhwm >= 0 ? format_bytes(max_vmhwm).c_str() : "unknown");
+      s.max_vmhwm_bytes >= 0 ? format_bytes(s.max_vmhwm_bytes).c_str()
+                             : "unknown");
 }
 
 /**
@@ -483,7 +512,8 @@ int main(int argc, char** argv) {
     warn_duplicate_ranks(processes);
     warn_snapshots(processes);
     warn_several_jobs(processes);
-    print_report(processes, options);
+    const Summary summary = summarize(processes);
+    print_report(processes, summary, options);
     if (!options.csv.empty() && !write_csv(options.csv, processes)) {
       warn("cannot write " + options.csv);
       return 1;
