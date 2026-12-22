@@ -8,6 +8,8 @@ heapline-report \- summarize the heap usage records of heapline
 .IR N " | " \fB\-\-all\fR ]
 .RB [ \-\-csv
 .IR FILE ]
+.RB [ \-\-json
+.IR FILE ]
 .IR RECORD_OR_DIR ...
 .br
 .B heapline-report
@@ -48,6 +50,13 @@ Also write all records, sorted by rank, to
 Write it outside the records directory: every
 .I .csv
 file of that directory is read as a record.
+.TP
+.BI \-\-json " FILE"
+Also write the figures of the job to
+.I FILE
+as one JSON object: the heap peaks and their imbalance, the sum of
+.B VmHWM
+per node, and the number of missing ranks, snapshots and skipped files.
 .TP
 .B \-\-version
 Print the version and exit.

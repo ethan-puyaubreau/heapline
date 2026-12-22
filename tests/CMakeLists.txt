@@ -205,6 +205,21 @@ add_test(NAME report_csv
          COMMAND sh -c "\"$1\" --csv merged.csv \"$2/job\" >/dev/null \
            && diff -u \"$2/job.merged.csv\" merged.csv"
                  sh ${report} ${data})
+add_test(NAME report_json
+         COMMAND sh -c "\"$1\" --json job.json \"$2/job\" >/dev/null \
+           && diff -u \"$2/job.expected.json\" job.json"
+                 sh ${report} ${data})
+# A lost rank, a snapshot, an empty file, a host name to escape and figures
+# that are not known.
+add_test(NAME report_json_odd_job
+         COMMAND sh -c "\"$1\" --json odd_job.json \"$2/odd-job\" \
+           >/dev/null 2>&1 \
+           && diff -u \"$2/odd-job.expected.json\" odd_job.json"
+                 sh ${report} ${data})
+add_test(NAME report_json_unwritable
+         COMMAND sh -c "! \"$1\" --json no-such-dir/job.json \"$2/job\" \
+           >/dev/null 2>json.err && grep -q 'cannot write' json.err"
+                 sh ${report} ${data})
 add_test(NAME report_version
          COMMAND sh -c "\"$1\" --version | grep -q '^heapline-report [0-9]'"
                  sh ${report})
