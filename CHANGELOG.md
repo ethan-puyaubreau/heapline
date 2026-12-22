@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `heapline-report --json FILE` writes the figures of the job as JSON: the
+  heap peaks and their imbalance, the sum of `VmHWM` per node, and the number
+  of missing ranks, snapshots and skipped files.
+
 ## [0.6.0] - 2026-12-02
 
 ### Added

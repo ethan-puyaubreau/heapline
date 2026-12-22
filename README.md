@@ -82,7 +82,8 @@ heapline-report records/
 
 `--top N` lists the N ranks with the highest peak (10 by default), `--all`
 lists every rank and `--csv FILE` writes all records, sorted by rank, to one
-file for further analysis.
+file for further analysis. `--json FILE` writes the figures of the job for a
+script.
 
 ## How it works
 

@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "processes": 4,
+  "missing_ranks": 0,
+  "snapshots": 0,
+  "skipped_files": 0,
+  "longest_s": 12,
+  "peak_heap": {
+    "max_bytes": 419430400,
+    "max_rank": 3,
+    "max_time_s": 4.5,
+    "median_bytes": 262144000,
+    "min_bytes": 104857600,
+    "imbalance": 1.6
+  },
+  "nodes": [
+    {"host": "node-a", "processes": 2, "vmhwm_sum_bytes": 356515840},
+    {"host": "node-b", "processes": 2, "vmhwm_sum_bytes": 817889280}
+  ]
+}

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -66,6 +67,7 @@ struct Process {
 struct Options {
   std::vector<std::string> inputs;
   std::string csv;
+  std::string json;
   size_t top = 10;
   bool all   = false;
 };
@@ -320,7 +322,8 @@ void warn_several_jobs(const std::vector<Process>& processes) {
  */
 struct Node {
   size_t ranks          = 0;
-  long long vmhwm_bytes = 0;  ///< Sum over the ranks whose VmHWM is known.
+  long long vmhwm_bytes = 0;     ///< Sum over the ranks whose VmHWM is known.
+  bool vmhwm_known      = true;  ///< False when the VmHWM of a rank is not.
 };
 
 /**
@@ -354,6 +357,7 @@ Summary summarize(std::vector<Process>& processes) {
     Node& node = s.nodes[p.host];
     ++node.ranks;
     if (p.vmhwm_bytes > 0) node.vmhwm_bytes += p.vmhwm_bytes;
+    if (p.vmhwm_bytes < 0) node.vmhwm_known = false;
     s.longest_s       = std::max(s.longest_s, p.elapsed_s);
     s.max_vmhwm_bytes = std::max(s.max_vmhwm_bytes, p.vmhwm_bytes);
     total += p.peak_heap_bytes;
@@ -440,10 +444,85 @@ bool write_csv(const std::string& path, std::vector<Process> processes) {
   return static_cast<bool>(out);
 }
 
+/**
+ * @brief Quote @p text as a JSON string.
+ */
+std::string json_string(const std::string& text) {
+  std::string out = "\"";
+  for (const char c : text) {
+    if (static_cast<unsigned char>(c) < 0x20) {
+      char buf[8];
+      std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(c));
+      out += buf;
+      continue;
+    }
+    if (c == '"' || c == '\\') out += '\\';
+    out += c;
+  }
+  return out + '"';
+}
+
+/**
+ * @brief Format @p value for JSON, which has no infinity nor NaN.
+ */
+std::string json_number(double value) {
+  if (!std::isfinite(value)) return "null";
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "%.6g", value);
+  return buf;
+}
+
+/**
+ * @brief Write the figures of the job as one JSON object. The ranks are left
+ * to --csv.
+ *
+ * @param skipped Number of input files that are not valid records.
+ */
+bool write_json(const std::string& path, const std::vector<Process>& processes,
+                const Summary& s, size_t skipped) {
+  std::set<long> ranks;
+  size_t snapshots = 0;
+  for (const auto& p : processes) {
+    if (p.rank >= 0) ranks.insert(p.rank);
+    if (!p.complete) ++snapshots;
+  }
+  const size_t missing =
+      ranks.empty() ? 0
+                    : static_cast<size_t>(*ranks.rbegin()) + 1 - ranks.size();
+
+  std::ofstream out(path);
+  if (!out) return false;
+  out << "{\n  \"version\": 1,\n"
+      << "  \"processes\": " << processes.size() << ",\n"
+      << "  \"missing_ranks\": " << missing << ",\n"
+      << "  \"snapshots\": " << snapshots << ",\n"
+      << "  \"skipped_files\": " << skipped << ",\n"
+      << "  \"longest_s\": " << json_number(s.longest_s) << ",\n"
+      << "  \"peak_heap\": {\n"
+      << "    \"max_bytes\": " << s.top.peak_heap_bytes << ",\n"
+      << "    \"max_rank\": " << s.top.rank << ",\n"
+      << "    \"max_time_s\": " << json_number(s.top.peak_heap_time_s) << ",\n"
+      << "    \"median_bytes\": " << s.median_bytes << ",\n"
+      << "    \"min_bytes\": " << s.min_bytes << ",\n"
+      << "    \"imbalance\": " << json_number(s.imbalance) << "\n"
+      << "  },\n  \"nodes\": [";
+  const char* separator = "\n";
+  for (const auto& [host, node] : s.nodes) {
+    out << separator << "    {\"host\": " << json_string(host)
+        << ", \"processes\": " << node.ranks << ", \"vmhwm_sum_bytes\": "
+        << (node.vmhwm_known ? std::to_string(node.vmhwm_bytes) : "null")
+        << '}';
+    separator = ",\n";
+  }
+  out << "\n  ]\n}\n";
+  out.close();
+  return !out.fail();
+}
+
 void usage(std::FILE* out) {
   std::fprintf(out,
                "usage: heapline-report [--top N | --all] [--csv FILE] "
-               "RECORD_OR_DIR...\n"
+               "[--json FILE] RECORD_OR_DIR...\n"
                "Summarize the records written by heapline through "
                "HEAPLINE_OUTPUT.\n"
                "  --top N     list the N ranks with the highest heap peak "
@@ -451,6 +530,7 @@ void usage(std::FILE* out) {
                "  --all       list every rank\n"
                "  --csv FILE  also write all records, sorted by rank, to "
                "FILE\n"
+               "  --json FILE also write the figures of the job to FILE\n"
                "  --version   print the version and exit\n");
 }
 
@@ -473,6 +553,8 @@ int main(int argc, char** argv) {
         options.all = true;
       } else if (arg == "--csv" && i + 1 < argc) {
         options.csv = argv[++i];
+      } else if (arg == "--json" && i + 1 < argc) {
+        options.json = argv[++i];
       } else if (arg == "--top" && i + 1 < argc) {
         long long top = 0;
         if (!parse(argv[++i], top) || top <= 0) {
@@ -493,14 +575,17 @@ int main(int argc, char** argv) {
     }
 
     std::vector<Process> processes;
+    size_t skipped = 0;
     for (const auto& file : collect(options.inputs)) {
       Process process;
       process.file      = file.string();
       std::string error = read_record(file, process);
-      if (error.empty())
+      if (error.empty()) {
         processes.push_back(std::move(process));
-      else
+      } else {
         warn(file.string() + ": " + error);
+        ++skipped;
+      }
     }
     if (processes.empty()) {
       warn("no valid record");
@@ -516,6 +601,11 @@ int main(int argc, char** argv) {
     print_report(processes, summary, options);
     if (!options.csv.empty() && !write_csv(options.csv, processes)) {
       warn("cannot write " + options.csv);
+      return 1;
+    }
+    if (!options.json.empty() &&
+        !write_json(options.json, processes, summary, skipped)) {
+      warn("cannot write " + options.json);
       return 1;
     }
     return 0;
